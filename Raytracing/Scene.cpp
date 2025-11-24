@@ -70,7 +70,7 @@ void Scene::LoadScene(ComputeShader* computeShader, int sceneIndex) {
 
 	currSceneIndex = sceneIndex;
 
-	LoadGPUData(computeShader);
+	//LoadGPUData(computeShader);
 }
 
 void Scene::LoadGPUData(ComputeShader* computeShader) {

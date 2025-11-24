@@ -97,7 +97,7 @@ int Main::createWindow() {
 		float deltaTime = std::chrono::duration<float>(currentTime - lastTime).count();
 		lastTime = currentTime;
 		time += deltaTime;
-		std::cout << "fps: " << 1.f / deltaTime << "\n";
+		//std::cout << "fps: " << 1.f / deltaTime << "\n";
 
 		glfwPollEvents();
 
@@ -146,7 +146,7 @@ int Main::createWindow() {
 			//glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
 
 			// only denoise if rendering
-			if (denoiseEnabled || Renderer::isRenderering()) {
+			if (denoiseEnabled || Renderer::isRendering()) {
 				// Fill the input image buffers
 				// color
 				int rgbaSize = screenSize.x * screenSize.y * 4;
@@ -204,6 +204,8 @@ int Main::createWindow() {
 			DrawModels(shader);
 		}
 
+		Renderer::Update(deltaTime, camera, textShader);
+
 		GLenum error;
 		while ((error = glGetError()) != GL_NO_ERROR)
 			std::cout << "OpenGL Error: " << error << std::endl;
@@ -236,7 +238,8 @@ void Main::Start() {
 	computeShader = new ComputeShader("shader.comp");
 	denoisingShader = new ComputeShader("denoising.comp");
 
-	camera = new Camera(screenSize.x, screenSize.y, glm::vec3(10.f, 5.f, 0.f));
+	camera = new Camera(screenSize.x, screenSize.y, glm::vec3(18.f, 5.f, 0.f));
+	camera->Orientation = glm::normalize(glm::vec3(0, camera->Position.y, 0) - camera->Position);
 
 	Scene::LoadScene(computeShader, 0);
 
@@ -265,6 +268,7 @@ void Main::Start() {
 
 void Main::Update(float deltaTime) {
 	shader->Activate();
+
 	camera->Update(deltaTime, window, shader, screenSize);
 }
 
@@ -291,7 +295,7 @@ void Main::DrawModels(Shader* shader) {
 }
 
 void Main::FramebufferSizeCallback(GLFWwindow* window, int width, int height) {
-	if (Renderer::isRenderering())
+	if (Renderer::isRendering())
 		return;
 
 	screenSize = { float(width), float(height) };
@@ -316,7 +320,15 @@ void Main::KeyCallback(GLFWwindow* window, int key, int scancode, int action, in
 
 	if (key == GLFW_KEY_R && action == GLFW_PRESS) { // render
 		rayTraceEnabled = true;
-		Renderer::Start(screenSize.x, screenSize.y, samplesPerPixel, maxBounces);
+		Renderer::StartRender(screenSize.x, screenSize.y, samplesPerPixel, maxBounces);
+	}
+
+	if (key == GLFW_KEY_L && action == GLFW_PRESS) { // toggle recording
+		Renderer::ToggleRecording();
+	}
+
+	if (key == GLFW_KEY_P && action == GLFW_PRESS) {
+		Renderer::playRecording();
 	}
 
 	if (key == GLFW_KEY_N && action == GLFW_PRESS) {

@@ -18,16 +18,25 @@ class Text;
 
 class Renderer {
 public:
-	static void Start(int width, int height, int spp, int bounces);
+	static void StartRender(int width, int height, int spp, int bounces);
 	static void NextFrame(Texture tex, GLuint width, GLuint height, Camera* camera, Shader* textShader);
+	static bool isRendering() { return rendering; };
 
-	static bool isRenderering() { return renderering; };
+	static void ToggleRecording();
+	static void Update(float deltaTime, Camera* camera, Shader* textShader);
+	static void playRecording();
+	static bool isRecording() { return recording; };
 
 private:
 	static void UpdateCamera(Camera* camera);
 	static void Finished();
 
-	static inline bool renderering = false;
+	static void OpenRecordingFile(bool emptyFile = false);
+	static void UpdateCameraFromRecording(Camera* camera);
+
+	static inline bool rendering = false;
+	static inline bool recording = false;
+	static inline bool playingRecording = false;
 	static inline int fps = 60;
 	static inline int totalFrames = 120;
 	static inline int currentFrame;
@@ -45,4 +54,10 @@ private:
 	static inline AVFrame* yuvFrame;
 	static inline AVFrame* rgbFrame;
 	static inline AVPacket* pkt;
+
+	static inline std::fstream recordingFile;
+	static inline std::string recordingString;
+	static inline int recordingFrames = 0;
+	static inline float updateTime = 0;
+	static inline float recordingTime = 0;
 };
