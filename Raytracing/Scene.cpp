@@ -54,6 +54,18 @@ void Scene::LoadScene(ComputeShader* computeShader, int sceneIndex) {
 		Light(glm::vec3(0), glm::vec3(0, -1, -1), LightType::Sun, 10.f);
 		new Model("models/RayTracing/RayTracing.gltf");
 		break;
+	case 8:
+		Light(glm::vec3(0, 8, 0), glm::vec3(0), LightType::Point, 10.f);
+		new Model("models/scene8/scene8.gltf");
+		break;
+	case 9:
+		Light(glm::vec3(0), glm::vec3(1, -1, 1), LightType::Sun, 0.f);
+		new Model("models/glassWithWater/glassWithWater.gltf");
+		break;
+	case 0:
+		Light(glm::vec3(0), glm::vec3(.1, -1, .25), LightType::Sun, 0.f);
+		new Model("models/sponza-palace/scene.gltf");
+		break;
 	}
 
 	currSceneIndex = sceneIndex;
@@ -66,7 +78,8 @@ void Scene::LoadGPUData(ComputeShader* computeShader) {
 	auto startTime = std::chrono::steady_clock::now();
 
 	computeShader->Activate();
-	std::vector<GPUBoundingBox> BVHList = Model::BVH();
+
+	std::vector<GPUBoundingBox>	BVHList = Model::BVH();
 
 	// assign Lights to SSBO
 	bool hasSun;

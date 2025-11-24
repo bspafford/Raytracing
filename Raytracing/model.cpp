@@ -45,30 +45,32 @@ void Model::setColor(glm::vec3 color) {
 }
 
 void Model::loadMesh(unsigned int indMesh) {
-	// Get all accessor indices
-	unsigned int posAccInd = JSON["meshes"][indMesh]["primitives"][0]["attributes"]["POSITION"];
-	unsigned int normalAccInd = JSON["meshes"][indMesh]["primitives"][0]["attributes"]["NORMAL"];
-	unsigned int texAccInd = JSON["meshes"][indMesh]["primitives"][0]["attributes"]["TEXCOORD_0"];
-	unsigned int tanAccInd = JSON["meshes"][indMesh]["primitives"][0]["attributes"]["TANGENT"];
-	unsigned int indAccInd = JSON["meshes"][indMesh]["primitives"][0]["indices"];
+	for (json primitives : JSON["meshes"][indMesh]["primitives"]) {
+		// Get all accessor indices
+		unsigned int posAccInd = primitives["attributes"]["POSITION"];
+		unsigned int normalAccInd = primitives["attributes"]["NORMAL"];
+		unsigned int texAccInd = primitives["attributes"]["TEXCOORD_0"];
+		unsigned int tanAccInd = primitives["attributes"]["TANGENT"];
+		unsigned int indAccInd = primitives["indices"];
 
-	// Use accessor indices to get all vertices components
-	std::vector<float> posVec = getFloats(JSON["accessors"][posAccInd]);
-	std::vector<glm::vec3> positions = groupFloatsVec3(posVec);
-	std::vector<float> normalVec = getFloats(JSON["accessors"][normalAccInd]);
-	std::vector<glm::vec3> normals = groupFloatsVec3(normalVec);
-	std::vector<float> texVec = getFloats(JSON["accessors"][texAccInd]);
-	std::vector<glm::vec2> texUVs = groupFloatsVec2(texVec);
-	std::vector<float> tangentVec = getFloats(JSON["accessors"][tanAccInd]);
-	std::vector<glm::vec4> tangents = groupFloatsVec4(tangentVec);
+		// Use accessor indices to get all vertices components
+		std::vector<float> posVec = getFloats(JSON["accessors"][posAccInd]);
+		std::vector<glm::vec3> positions = groupFloatsVec3(posVec);
+		std::vector<float> normalVec = getFloats(JSON["accessors"][normalAccInd]);
+		std::vector<glm::vec3> normals = groupFloatsVec3(normalVec);
+		std::vector<float> texVec = getFloats(JSON["accessors"][texAccInd]);
+		std::vector<glm::vec2> texUVs = groupFloatsVec2(texVec);
+		std::vector<float> tangentVec = getFloats(JSON["accessors"][tanAccInd]);
+		std::vector<glm::vec4> tangents = groupFloatsVec4(tangentVec);
 
-	// Combine all the vertex components and also get the indices and textures
-	std::vector<Vertex> vertices = assembleVertices(positions, normals, texUVs, tangents);
-	std::vector<GLuint> indices = getIndices(JSON["accessors"][indAccInd]);
-	std::vector<Texture> textures = getTextures();
+		// Combine all the vertex components and also get the indices and textures
+		std::vector<Vertex> vertices = assembleVertices(positions, normals, texUVs, tangents);
+		std::vector<GLuint> indices = getIndices(JSON["accessors"][indAccInd]);
+		std::vector<Texture> textures = getTextures(primitives);
 
-	// Combine the vertices, indices, and textures into a mesh
-	meshes.push_back(Mesh(vertices, indices, textures));
+		// Combine the vertices, indices, and textures into a mesh
+		meshes.push_back(Mesh(vertices, indices, textures));
+	}
 }
 
 void Model::traverseNode(unsigned int nextNode, glm::mat4 matrix) {
@@ -236,8 +238,7 @@ std::vector<GLuint> Model::getIndices(json accessor) {
 	return indices;
 }
 
-std::vector<Texture> Model::getTextures() {
-	materialData.clear();
+std::vector<Texture> Model::getTextures(json primitives) {
 	std::vector<Texture> textures;
 
 	std::string fileStr = std::string(file);
@@ -245,78 +246,95 @@ std::vector<Texture> Model::getTextures() {
 
 	json materials = JSON["materials"];
 	json images = JSON["images"];
+	json jsonTextures = JSON["textures"];
 
-	for (json& material : materials) {
-		json pbr = material["pbrMetallicRoughness"];
+	int materialIndex = primitives.value("material", 0);
+	json material = materials[materialIndex];
+	json pbr = material["pbrMetallicRoughness"];
 
-		glm::vec4 baseColorFactor(1.f);
-		if (pbr.contains("baseColorFactor")) {
-			for (int i = 0; i < 4; i++)
-				baseColorFactor[i] = pbr["baseColorFactor"][i];
-		}
-		int baseColorIndex = -1;
-		if (pbr.contains("baseColorTexture"))
-			baseColorIndex = pbr["baseColorTexture"].value("index", -1);
-		int normalIndex = -1;
-		if (material.contains("normalTexture"))
-			normalIndex = material["normalTexture"].value("index", -1);
-		int metallicRoughnessIndex = -1;
-		if (pbr.contains("metallicRoughnessTexture"))
-			metallicRoughnessIndex = pbr["metallicRoughnessTexture"].value("index", -1);
-		float metallicFactor = pbr.value("metallicFactor", 1.f);
-		float roughnessFactor = pbr.value("roughnessFactor", 1.f);
-		float transmissionFactor = 0;
-		float ior = -1;
-		if (material.contains("extensions")) {
-			json extensions = material["extensions"];
-			if (extensions.contains("KHR_materials_transmission"))
-				transmissionFactor = material["extensions"]["KHR_materials_transmission"].value("transmissionFactor", 0);
-			if (extensions.contains("KHR_materials_ior"))
-				ior = material["extensions"]["KHR_materials_ior"].value("ior", 1.f);
-		}
-
-		int indexList[] = { normalIndex, baseColorIndex, metallicRoughnessIndex };
-		std::string typeList[] = { "normal", "diffuse", "specular" };
-
-		GLuint64 normalID = 0, baseID = 0, metallicID = 0;
-		int hasNormal = 0, hasBase = 0, hasMetallic = 0;
-
-		for (int i = 0; i < sizeof(indexList) / sizeof(int); i++) {
-			if (indexList[i] == -1)
-				continue;
-
-			std::string texPath = images[indexList[i]]["uri"];
-			Texture texture = Texture((fileDirectory + texPath).c_str(), typeList[i].c_str(), loadedTex.size());
-			textures.push_back(texture);
-			loadedTex.push_back(texture);
-			loadedTexName.push_back(texPath);
-
-			if (typeList[i] == "normal") {
-				normalID = texture.ID;
-				hasNormal = 1;
-			} else if (typeList[i] == "diffuse") {
-				baseID = texture.ID;
-				hasBase = 1;
-			} else if (typeList[i] == "specular") {
-				metallicID = texture.ID;
-				hasMetallic = 1;
-			}
-		}
-
-		materialData.push_back(MaterialData(
-			baseID,
-			normalID,
-			metallicID,
-			hasBase,
-			hasNormal,
-			hasMetallic,
-			baseColorFactor,
-			metallicFactor,
-			roughnessFactor,
-			transmissionFactor,
-			ior
-		));
+	glm::vec4 baseColorFactor(1.f);
+	if (pbr.contains("baseColorFactor")) {
+		for (int i = 0; i < 4; i++)
+			baseColorFactor[i] = pbr["baseColorFactor"][i];
 	}
+	int baseColorIndex = -1;
+	if (pbr.contains("baseColorTexture"))
+		baseColorIndex = pbr["baseColorTexture"].value("index", -1);
+	int normalIndex = -1;
+	if (material.contains("normalTexture"))
+		normalIndex = material["normalTexture"].value("index", -1);
+	int metallicRoughnessIndex = -1;
+	if (pbr.contains("metallicRoughnessTexture"))
+		metallicRoughnessIndex = pbr["metallicRoughnessTexture"].value("index", -1);
+	float metallicFactor = pbr.value("metallicFactor", 1.f);
+	float roughnessFactor = pbr.value("roughnessFactor", 1.f);
+	float transmissionFactor = 0;
+	float ior = -1;
+	if (material.contains("extensions")) {
+		json extensions = material["extensions"];
+		if (extensions.contains("KHR_materials_transmission"))
+			transmissionFactor = material["extensions"]["KHR_materials_transmission"].value("transmissionFactor", 0);
+		if (extensions.contains("KHR_materials_ior"))
+			ior = material["extensions"]["KHR_materials_ior"].value("ior", 1.f);
+	}
+
+	// already loaded, return existing textures
+	if (loadedMatIdxs.count(materialIndex)) {
+		if (baseColorIndex != -1) 
+			textures.push_back(loadedTex[jsonTextures[baseColorIndex].value("source", 0)]);
+		if (normalIndex != -1)
+			textures.push_back(loadedTex[jsonTextures[normalIndex].value("source", 0)]);
+		if (metallicRoughnessIndex != -1)
+			textures.push_back(loadedTex[jsonTextures[metallicRoughnessIndex].value("source", 0)]);
+		return textures;
+	}
+	loadedMatIdxs.insert(materialIndex);
+
+	int indexList[] = { baseColorIndex, normalIndex, metallicRoughnessIndex };
+	std::string typeList[] = { "diffuse", "normal", "specular" };
+
+	GLuint64 normalID = 0, baseID = 0, metallicID = 0;
+	int hasNormal = 0, hasBase = 0, hasMetallic = 0;
+
+	for (int i = 0; i < sizeof(indexList) / sizeof(int); i++) {
+		if (indexList[i] == -1)
+			continue;
+
+		int imageSource = jsonTextures[indexList[i]].value("source", -1);
+		if (imageSource == -1)
+			throw std::runtime_error("Texture Source was -1");
+		
+		std::string texPath = images[imageSource]["uri"];
+		Texture texture = Texture((fileDirectory + texPath).c_str(), typeList[i].c_str(), loadedTex.size());
+		loadedTex.push_back(texture);
+		textures.push_back(texture);
+
+		if (typeList[i] == "normal") {
+			normalID = texture.ID;
+			hasNormal = 1;
+		} else if (typeList[i] == "diffuse") {
+			baseID = texture.ID;
+			hasBase = 1;
+		} else if (typeList[i] == "specular") {
+			metallicID = texture.ID;
+			hasMetallic = 1;
+		}
+	}
+
+
+	materialData.push_back(MaterialData(
+		baseID,
+		normalID,
+		metallicID,
+		hasBase,
+		hasNormal,
+		hasMetallic,
+		baseColorFactor,
+		metallicFactor,
+		roughnessFactor,
+		transmissionFactor,
+		ior
+	));
 
 	return textures;
 }
@@ -409,10 +427,6 @@ std::vector<MaterialData> Model::getMaterialData() {
 	return materialData;
 }
 
-std::vector<Texture> Model::getLoadedTex() {
-	return loadedTex;
-}
-
 // bestCost, bestIndex
 std::pair<float, int> Model::computeForAxis(std::vector<Triangle*>::iterator begin, std::vector<Triangle*>::iterator end, std::vector<Triangle*>& tris, int axis) {
 	tris = std::vector<Triangle*>(begin, end);
@@ -488,9 +502,12 @@ BoundingBox* Model::buildBVH(std::vector<Triangle*>::iterator begin, std::vector
 	float best = r0.first;
 	int bestAxis = 0;
 	int bestIndex = r0.second;
+	
 	if (r1.first < best) { best = r1.first; bestAxis = 1; bestIndex = r1.second; }
 	if (r2.first < best) { best = r2.first; bestAxis = 2; bestIndex = r2.second; }
 	auto& sorted = axisData[bestAxis];
+
+	bestIndex = std::max(1, std::min(bestIndex, int(size - 1)));
 
 	// recurse
 	BoundingBox* left = nullptr;
@@ -571,8 +588,10 @@ std::vector<GPUBoundingBox> Model::BVH() {
 				glm::vec3 p1 = mesh.vertices[mesh.indices[i]].position;
 				glm::vec3 p2 = mesh.vertices[mesh.indices[i+1]].position;
 				glm::vec3 p3 = mesh.vertices[mesh.indices[i+2]].position;
-				GLuint materialIdx = model->JSON["meshes"][meshIdx]["primitives"][0].value("material", 0) + materialOffset;
-				triangles.push_back(new Triangle(p1, p2, p3, glm::vec3(mesh.indices[i], mesh.indices[i+1], mesh.indices[i+2]) + glm::vec3(indiceOffset), meshOffset + meshIdx, materialIdx));
+				for (json primitives : model->JSON["meshes"][meshIdx]["primitives"]) {
+					GLuint materialIdx = primitives.value("material", 0) + materialOffset;
+					triangles.push_back(new Triangle(p1, p2, p3, glm::vec3(mesh.indices[i], mesh.indices[i + 1], mesh.indices[i + 2]) + glm::vec3(indiceOffset), meshOffset + meshIdx, materialIdx));
+				}
 			}
 
 			indiceOffset += mesh.vertices.size();

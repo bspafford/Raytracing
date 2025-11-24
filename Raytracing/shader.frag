@@ -44,5 +44,6 @@ void main() {
 		light = pointLight();
 
 
-	FragColor = light * texture(baseTexture, texCoord);
+	//FragColor = light * texture(baseTexture, texCoord);
+	FragColor = texture(baseTexture, texCoord);
 }

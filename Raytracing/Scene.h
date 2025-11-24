@@ -15,5 +15,5 @@ public:
 private:
 	static void LoadGPUData(ComputeShader* computeShader);
 
-	static inline int currSceneIndex;
+	static inline int currSceneIndex = -1;
 };

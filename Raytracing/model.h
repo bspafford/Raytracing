@@ -1,6 +1,7 @@
 #pragma once
 
 #include <nlohmann/json.hpp>
+#include <unordered_set>
 #include "Mesh.h"
 
 using json = nlohmann::json;
@@ -139,6 +140,8 @@ struct GPUBoundingBox {
 		maxLoc = glm::max(box->left ? box->left->maxLoc : glm::vec3(-FLT_MAX), box->right ? box->right->maxLoc : glm::vec3(-FLT_MAX));
 		isLeaf = !box->left && !box->right;
 	}
+
+	GPUBoundingBox() {};
 };
 
 class Model {
@@ -156,7 +159,6 @@ public:
 	std::vector<Mesh>& getMeshes();
 	std::vector<glm::mat4> getMatricesMeshes();
 	std::vector<MaterialData> getMaterialData();
-	std::vector<Texture> getLoadedTex();
 
 	static std::vector<GPUBoundingBox> BVH();
 	static BoundingBox* buildBVH(std::vector<Triangle*>::iterator begin, std::vector<Triangle*>::iterator end);
@@ -187,7 +189,7 @@ private:
 	std::vector<glm::mat4> matricesMeshes;
 
 	// Prevents textures from being loaded twice
-	std::vector<std::string> loadedTexName;
+	std::unordered_set<int> loadedMatIdxs;
 	std::vector<Texture> loadedTex;
 
 	std::vector<MaterialData> materialData;
@@ -203,7 +205,7 @@ private:
 	// Interprets the binary data into floats, indices, and textures
 	std::vector<float> getFloats(json accessor);
 	std::vector<GLuint> getIndices(json accessor);
-	std::vector<Texture> getTextures();
+	std::vector<Texture> getTextures(json primitives);
 
 	// Assembles all the floats into vertices
 	std::vector<Vertex> assembleVertices

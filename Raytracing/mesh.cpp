@@ -1,11 +1,12 @@
 #include "Mesh.h"
+#include "model.h"
 
 #include "debugger.h"
 
-Mesh::Mesh(std::vector <Vertex>& vertices, std::vector <GLuint>& indices, std::vector <Texture>& textures) {
-	Mesh::vertices = vertices;
-	Mesh::indices = indices;
-	Mesh::textures = textures;
+Mesh::Mesh(std::vector <Vertex>& vertices, std::vector <GLuint>& indices, std::vector<Texture> textures) {
+	this->vertices = vertices;
+	this->indices = indices;
+	this->textures = textures;
 
 	VAO.Bind();
 	// Generates Vertex Buffer Object and links it to vertices
@@ -53,7 +54,7 @@ void Mesh::Draw
 		textures[i].Bind();
 
 		if (type == "diffuse")
-			shader->setInt("baseTexture", textures[0].unit);
+			shader->setInt("baseTexture", textures[0].unit); // assuming the first texture is the base texture
 	}
 	// Take care of the camera Matrix
 	shader->setVec3("camPos", camera->Position);

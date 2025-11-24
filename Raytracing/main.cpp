@@ -146,7 +146,7 @@ int Main::createWindow() {
 			//glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
 
 			// only denoise if rendering
-			if (Renderer::isRenderering()) {
+			if (denoiseEnabled || Renderer::isRenderering()) {
 				// Fill the input image buffers
 				// color
 				int rgbaSize = screenSize.x * screenSize.y * 4;
@@ -236,12 +236,12 @@ void Main::Start() {
 	computeShader = new ComputeShader("shader.comp");
 	denoisingShader = new ComputeShader("denoising.comp");
 
-	camera = new Camera(screenSize.x, screenSize.y, glm::vec3(0.f, 3.5f, 14));
+	camera = new Camera(screenSize.x, screenSize.y, glm::vec3(10.f, 5.f, 0.f));
 
-	Scene::LoadScene(computeShader, 2);
+	Scene::LoadScene(computeShader, 0);
 
-	samplesPerPixel = 100;
-	maxBounces = 10;
+	samplesPerPixel = 1;
+	maxBounces = 5;
 	computeShader->Activate();
 	computeShader->setInt("samplesPerPixel", samplesPerPixel);
 	computeShader->setInt("maxBounces", maxBounces);
@@ -317,6 +317,10 @@ void Main::KeyCallback(GLFWwindow* window, int key, int scancode, int action, in
 	if (key == GLFW_KEY_R && action == GLFW_PRESS) { // render
 		rayTraceEnabled = true;
 		Renderer::Start(screenSize.x, screenSize.y, samplesPerPixel, maxBounces);
+	}
+
+	if (key == GLFW_KEY_N && action == GLFW_PRESS) {
+		denoiseEnabled = !denoiseEnabled;
 	}
 }
 

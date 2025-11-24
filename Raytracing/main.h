@@ -20,6 +20,7 @@ public:
 	static glm::vec2 getScreenSize() { return screenSize; }
 
 	static inline bool rayTraceEnabled = true;
+	static inline bool denoiseEnabled = false;
 
 private:
 	void Start();
