@@ -44,6 +44,7 @@ Texture::Texture(GLuint slot, glm::vec2 size) {
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, size.x, size.y, 0, GL_RGBA, GL_FLOAT, NULL);
 	glBindImageTexture(slot, ID, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32F);
 	glBindTexture(GL_TEXTURE_2D, 0);
+	unit = slot;
 }
 
 void Texture::texUnit(Shader* shader, const char* uniform, GLuint unit) {
@@ -56,6 +57,7 @@ void Texture::texUnit(Shader* shader, const char* uniform, GLuint unit) {
 }
 
 void Texture::Bind() {
+	GLenum error;
 	glActiveTexture(GL_TEXTURE0 + unit);
 	glBindTexture(GL_TEXTURE_2D, ID);
 }

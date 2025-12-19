@@ -89,12 +89,16 @@ void Renderer::StartRender(int width, int height, int spp, int bounces) {
 	pkt = av_packet_alloc();
 
 	OpenRecordingFile();
-	std::string line;
-	if (std::getline(recordingFile, line))
-		totalFrames = std::stoi(line);
+	if (recordingFile.is_open()) {
+		std::string line;
+		if (std::getline(recordingFile, line))
+			totalFrames = std::stoi(line);
+	} else {
+		totalFrames = 120;
+	}
 }
 
-void Renderer::NextFrame(Texture tex, GLuint width, GLuint height, Camera* camera, Shader* textShader) {
+void Renderer::NextFrame(Texture tex, GLuint width, GLuint height, Camera* camera) {
 	if (!rendering)
 		return;
 
@@ -161,17 +165,23 @@ void Renderer::NextFrame(Texture tex, GLuint width, GLuint height, Camera* camer
 	float timeFromStart = std::chrono::duration_cast<std::chrono::milliseconds>(now - renderStartTime).count() / 1000.f;
 	float estimatedRemainingTime = timeFromStart / (currentFrame+1) * (totalFrames) - timeFromStart;
 
-	std::string infoString = "Frame " + std::to_string(currentFrame) + " | Last: " + std::to_string(frameTime) + " | Time: " + std::to_string(timeFromStart) + " | Remaining : " + std::to_string(estimatedRemainingTime);
-	infoText->draw(textShader, infoString);
+	infoString = "Frame " + std::to_string(currentFrame) + " | Last: " + std::to_string(frameTime) + " | Time: " + std::to_string(timeFromStart) + " | Remaining : " + std::to_string(estimatedRemainingTime);
 
 	frameStartTime = now;
 
 	// increase frame num
 	currentFrame++;
-	if (!recordingFile.is_open()) { // currentFrame >= totalFrames
+	if (currentFrame >= totalFrames) {
 		std::cout << "Rendering complete! Took " << timeFromStart << " seconds\n";
 		Finished();
 	}
+
+	Main::ClearOutput();
+}
+
+void Renderer::DrawText(Shader* textShader) {
+	if (infoText)
+		infoText->draw(textShader, infoString);
 }
 
 void Renderer::Finished() {
@@ -191,16 +201,20 @@ void Renderer::Finished() {
 }
 
 void Renderer::UpdateCamera(Camera* camera) {
-	if (std::filesystem::exists("SceneRecordings/Scene-" + std::to_string(Scene::getCurrSceneIndex()) + ".txt")) {
-		UpdateCameraFromRecording(camera);
-	}
+	//Main::increaseSampleCount();
 
-	// old simple circular path animation
-	/*float PI = 3.14159265359;
-	float x = currentFrame / 120.f - (PI / 6.f);
-	glm::vec3 lookAt = glm::vec3(0.f, 3.5f, 0.f);
-	camera->Position = glm::vec3(sin(x) * 15.f, 3.5f, cos(x) * 15.f);
-	camera->Orientation = glm::normalize(lookAt - camera->Position);*/
+	//return;
+
+	//if (std::filesystem::exists("SceneRecordings/Scene-" + std::to_string(Scene::getCurrSceneIndex()) + ".txt")) {
+	//	UpdateCameraFromRecording(camera);
+	//} else {
+		// old simple circular path animation
+		float PI = 3.14159265359;
+		float x = currentFrame / 120.f - (PI / 6.f);
+		glm::vec3 lookAt = glm::vec3(0.f, .5f, 0.f);
+		camera->Position = glm::vec3(sin(x) * 15.f, 3.5f, cos(x) * 15.f);
+		camera->Orientation = glm::normalize(lookAt - camera->Position);
+	//}
 }
 
 void Renderer::ToggleRecording() {

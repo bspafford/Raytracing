@@ -19,7 +19,8 @@ class Text;
 class Renderer {
 public:
 	static void StartRender(int width, int height, int spp, int bounces);
-	static void NextFrame(Texture tex, GLuint width, GLuint height, Camera* camera, Shader* textShader);
+	static void NextFrame(Texture tex, GLuint width, GLuint height, Camera* camera);
+	static void DrawText(Shader* textShader);
 	static bool isRendering() { return rendering; };
 
 	static void ToggleRecording();
@@ -60,4 +61,6 @@ private:
 	static inline int recordingFrames = 0;
 	static inline float updateTime = 0;
 	static inline float recordingTime = 0;
+
+	static inline std::string infoString;
 };

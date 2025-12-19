@@ -69,6 +69,9 @@
     <ClCompile Include="Text.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="denoiser.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="main.h">
@@ -128,6 +131,9 @@
     <ClInclude Include="debugger.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="denoiser.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <None Include="shader.frag">
@@ -152,6 +158,9 @@
       <Filter>Resource Files</Filter>
     </None>
     <None Include="denoising.comp">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="temp.comp">
       <Filter>Resource Files</Filter>
     </None>
   </ItemGroup>

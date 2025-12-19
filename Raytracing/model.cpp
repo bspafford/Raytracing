@@ -66,10 +66,12 @@ void Model::loadMesh(unsigned int indMesh) {
 		// Combine all the vertex components and also get the indices and textures
 		std::vector<Vertex> vertices = assembleVertices(positions, normals, texUVs, tangents);
 		std::vector<GLuint> indices = getIndices(JSON["accessors"][indAccInd]);
-		std::vector<Texture> textures = getTextures(primitives);
+
+		std::vector<glm::vec3> baseColorFactors;
+		std::vector<Texture> textures = getTextures(primitives, baseColorFactors);
 
 		// Combine the vertices, indices, and textures into a mesh
-		meshes.push_back(Mesh(vertices, indices, textures));
+		meshes.push_back(Mesh(vertices, indices, textures, baseColorFactors));
 	}
 }
 
@@ -238,7 +240,7 @@ std::vector<GLuint> Model::getIndices(json accessor) {
 	return indices;
 }
 
-std::vector<Texture> Model::getTextures(json primitives) {
+std::vector<Texture> Model::getTextures(json primitives, std::vector<glm::vec3>& baseColorFactors) {
 	std::vector<Texture> textures;
 
 	std::string fileStr = std::string(file);
@@ -254,8 +256,10 @@ std::vector<Texture> Model::getTextures(json primitives) {
 
 	glm::vec4 baseColorFactor(1.f);
 	if (pbr.contains("baseColorFactor")) {
-		for (int i = 0; i < 4; i++)
+		for (int i = 0; i < 4; i++) {
 			baseColorFactor[i] = pbr["baseColorFactor"][i];
+		}
+		baseColorFactors.push_back(baseColorFactor);
 	}
 	int baseColorIndex = -1;
 	if (pbr.contains("baseColorTexture"))
@@ -276,6 +280,16 @@ std::vector<Texture> Model::getTextures(json primitives) {
 			transmissionFactor = material["extensions"]["KHR_materials_transmission"].value("transmissionFactor", 0);
 		if (extensions.contains("KHR_materials_ior"))
 			ior = material["extensions"]["KHR_materials_ior"].value("ior", 1.f);
+	}
+	float clearCoat = pbr.value("clearCoat", 0.f);
+	float clearCoatRoughness = pbr.value("clearCoatRoughness", 0.f);
+
+	float emission = 0; // just average out color for right now
+	if (material.contains("emissiveFactor")) {
+		emission += material["emissiveFactor"][0];
+		emission += material["emissiveFactor"][1];
+		emission += material["emissiveFactor"][2];
+		emission /= 3.f;
 	}
 
 	// already loaded, return existing textures
@@ -333,7 +347,10 @@ std::vector<Texture> Model::getTextures(json primitives) {
 		metallicFactor,
 		roughnessFactor,
 		transmissionFactor,
-		ior
+		ior,
+		clearCoat,
+		clearCoatRoughness,
+		emission
 	));
 
 	return textures;
@@ -546,6 +563,44 @@ GLuint Model::convertToGPU(BoundingBox* box, std::vector<GPUBoundingBox>& outLis
 	return currIdx;
 }
 
+bool RayIntersectsTriangle(glm::vec3 orig, glm::vec3 dir, glm::vec3 v0, glm::vec3 v1, glm::vec3 v2) {
+	glm::vec3 e1 = v1 - v0;
+	glm::vec3 e2 = v2 - v0;
+	glm::vec3 p = glm::cross(dir, e2);
+	float det = glm::dot(e1, p);
+	if (glm::abs(det) < 1e-8) return false;
+
+	float invDet = 1.0 / det;
+	glm::vec3 s = orig - v0;
+	float u = glm::dot(s, p) * invDet;
+	if (u < 0.0 || u > 1.0) return false;
+
+	glm::vec3 q = glm::cross(s, e1);
+	float v = glm::dot(dir, q) * invDet;
+	if (v < 0.0 || u + v > 1.0) return false;
+
+	float t = glm::dot(e2, q) * invDet;
+	if (t < 1e-8) return false;
+
+	return true;
+}
+
+void temp(std::vector<Triangle>& triangleList) {
+	glm::vec3 startLoc(-0.158f, 4.484f, 6.297f);
+	glm::vec3 endLoc(-4.48f, 0.15f, -5.83f);
+	glm::vec3 dir = glm::normalize(endLoc - startLoc);
+
+	for (int i = 0; i < triangleList.size(); i++) {
+		//glm::vec3 loc = glm::vec3(-2.38804, -0.633951, -2.45206);
+		//if (triangleList[i].p1 == loc || triangleList[i].p2 == loc || triangleList[i].p3 == loc) {
+		if (RayIntersectsTriangle(startLoc, dir, triangleList[i].p1, triangleList[i].p2, triangleList[i].p3)) {
+			std::cout << "index is " << i << "\n";
+		}
+	}
+
+	std::cout << "couldn't find triangle";
+}
+
 std::vector<GPUBoundingBox> Model::BVH() {
 	std::vector<Triangle*> triangles;
 	std::vector<Vertex> verticesList;
@@ -627,6 +682,8 @@ std::vector<GPUBoundingBox> Model::BVH() {
 	for (int i = 0; i < triangles.size(); i++)
 		delete triangles[i];
 	DeleteBoundingBox(box);
+
+	temp(triangleList);
 
 	return BVHList;
 }

@@ -5,6 +5,7 @@
 #include "Box.h"
 #include "Scene.h"
 #include "Renderer.h"
+#include "Text.h"
 
 #include "debugger.h"
 
@@ -49,10 +50,12 @@ void Main::renderQuad() {
 }
 
 int Main::createWindow() {
+	screenSize = glm::vec2(1920, 1080);
+
 	glfwInit();
 
 	glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-	glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+	glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 4);
 	glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
 	window = glfwCreateWindow(screenSize.x, screenSize.y, "Raytracing", nullptr, nullptr);
@@ -63,6 +66,7 @@ int Main::createWindow() {
 		return -1;
 	}
 
+	glfwSetWindowPos(window, 0, 0);
 	glfwMakeContextCurrent(window);
 	glfwSetFramebufferSizeCallback(window, Main::FramebufferSizeCallback);
 	glfwSetKeyCallback(window, Main::KeyCallback);
@@ -82,7 +86,7 @@ int Main::createWindow() {
 	Start();
 
 	// setup textures for Compute shader
-	Texture quadTexture(0, screenSize);
+	quadTexture = new Texture(0, screenSize);
 	Texture albedoTexture(1, screenSize);
 	Texture normalTexture(2, screenSize);
 	Texture depthTexture(3, screenSize);
@@ -90,6 +94,8 @@ int Main::createWindow() {
 
 	setupQuad();
 
+	glm::vec2 prevMousePos(0, 0);
+	Text* fpsText = new Text();
 	auto lastTime = std::chrono::steady_clock::now();
 	float time = 0;
 	while (!glfwWindowShouldClose(window)) {
@@ -106,6 +112,21 @@ int Main::createWindow() {
 		if (rayTraceEnabled) { // render raytraced
 			glDisable(GL_DEPTH_TEST);
 			computeShader->Activate();
+
+			glm::dvec2 mousePos;
+			glfwGetCursorPos(window, &mousePos.x, &mousePos.y);
+			//if (prevMousePos.x != mousePos.x && prevMousePos.y != mousePos.y)
+			//	ClearOutput();
+			float depthOfField = mousePos.x / screenSize.x * 3.f;
+			float focusDistance = mousePos.y / screenSize.y * 20.f;
+			computeShader->setFloat("depthOfField", 0.f);
+			//computeShader->setFloat("depthOfField", depthOfField);
+			//computeShader->setFloat("focusDistance", 10.f);
+			computeShader->setFloat("focusDistance", focusDistance);
+
+			prevMousePos = mousePos;
+			//std::cout << "depth: " << depthOfField << ", focus: " << focusDistance << "\n";
+			
 			computeShader->setMat4("projection", camera->cameraMatrix);
 			computeShader->setMat4("invProj", glm::inverse(camera->cameraMatrix));
 			computeShader->setVec3("camPos", camera->Position);
@@ -126,6 +147,9 @@ int Main::createWindow() {
 			int sizeX = 8;
 			int sizeY = 4;
 			const int tileSize = 64;
+			framesRendered += samplesPerPixel;
+			computeShader->setInt("framesRendered", framesRendered);
+
 			for (int ty = 0; ty < screenSize.y; ty += tileSize)
 				for (int tx = 0; tx < screenSize.x; tx += tileSize) {
 					computeShader->setVec2("offset", { tx, ty });
@@ -141,19 +165,22 @@ int Main::createWindow() {
 			glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
 
 			// denoising
-			//denoisingShader->Activate();
-			//glDispatchCompute(glm::ceil(screenSize.x / 8), glm::ceil(screenSize.y / 8), 1);
-			//glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+			bool useBlur = false;
+			if (useBlur) {
+				denoisingShader->Activate();
+				glDispatchCompute(glm::ceil(screenSize.x / 8), glm::ceil(screenSize.y / 8), 1);
+				glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+			}
 
 			// only denoise if rendering
-			if (denoiseEnabled || Renderer::isRendering()) {
+			if (false) { // denoiseEnabled || Renderer::isRendering()
 				// Fill the input image buffers
 				// color
 				int rgbaSize = screenSize.x * screenSize.y * 4;
 				int rgbSize = screenSize.x * screenSize.y * 3 * sizeof(float);
 				float* colorPtr = (float*)colorBuf.getData();
 				std::vector<float> rgbaCPU(rgbaSize);
-				quadTexture.Bind();
+				quadTexture->Bind();
 				glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, rgbaCPU.data());
 				memcpy(colorPtr, rgbaTOrgb(rgbaCPU).data(), rgbSize);
 
@@ -173,7 +200,7 @@ int Main::createWindow() {
 				filter.execute();
 
 				// upload back to glTexture
-				quadTexture.Bind();
+				quadTexture->Bind();
 				std::vector<float> rgba(rgbaSize);
 				for (int i = 0; i < screenSize.x * screenSize.y; i++) {
 					rgba[i * 4 + 0] = colorPtr[i * 3 + 0];
@@ -183,19 +210,26 @@ int Main::createWindow() {
 				}
 				glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, screenSize.x, screenSize.y, GL_RGBA, GL_FLOAT, rgba.data());
 
-			// Check for errors
-			const char* errorMessage;
-			if (device.getError(errorMessage) != oidn::Error::None)
-				std::cout << "Error: " << errorMessage << std::endl;
+				// Check for errors
+				const char* errorMessage;
+				if (device.getError(errorMessage) != oidn::Error::None)
+					std::cout << "Error: " << errorMessage << std::endl;
 			}
-
+			
 			quadShader->Activate();
 			quadShader->setInt("tex", 0);
 			glActiveTexture(GL_TEXTURE0);
-			quadTexture.Bind();
+
+			if (useBlur)
+				blurredTexture.Bind();
+			else
+				quadTexture->Bind();
 			renderQuad();
 
-			Renderer::NextFrame(quadTexture, screenSize.x, screenSize.y, camera, textShader);
+			Renderer::DrawText(textShader);
+			if (framesRendered >= desiredSamples) {
+				Renderer::NextFrame(*quadTexture, screenSize.x, screenSize.y, camera);
+			}
 
 			//DrawBoxes(shader);
 		} else { // render rasterized
@@ -204,7 +238,16 @@ int Main::createWindow() {
 			DrawModels(shader);
 		}
 
+		DrawBoxes(shader);
 		Renderer::Update(deltaTime, camera, textShader);
+
+		if (!Renderer::isRendering() && !Renderer::isRecording()) {
+			std::stringstream stream;
+			stream << std::fixed << std::setprecision(2) << 1.f / deltaTime;
+			std::string fps = stream.str();
+			//fpsText->draw(textShader, "FPS: " + fps);
+			fpsText->draw(textShader, "Samples: " + std::to_string(framesRendered));
+		}
 
 		GLenum error;
 		while ((error = glGetError()) != GL_NO_ERROR)
@@ -230,21 +273,31 @@ Main::~Main() {
 }
 
 void Main::Start() {
-	rayTraceEnabled = false;
+	rayTraceEnabled = true;
 
 	shader = new Shader("shader.vert", "shader.frag");
 	quadShader = new Shader("quadShader.vert", "quadShader.frag");
 	textShader = new Shader("textShader.vert", "textShader.frag");
-	computeShader = new ComputeShader("shader.comp");
+	computeShader = new ComputeShader("temp.comp");
 	denoisingShader = new ComputeShader("denoising.comp");
 
-	camera = new Camera(screenSize.x, screenSize.y, glm::vec3(18.f, 5.f, 0.f));
-	camera->Orientation = glm::normalize(glm::vec3(0, camera->Position.y, 0) - camera->Position);
+	//camera = new Camera(screenSize.x, screenSize.y, glm::vec3(18.f, 5.f, 0.f));
+	//camera->Orientation = glm::normalize(glm::vec3(0, camera->Position.y, 0) - camera->Position);
+	
+	//glm::vec3 camPos(-9.99325f, 2.34267f, 2.63971f);
+	//glm::vec3 camRot(0.95676f, -0.142532f, -0.253565f);
+	glm::vec3 camPos(0, 3.5f, 14);
+	//glm::vec3 camPos(0, 2.5f, 5.5f);
+	//glm::vec3 camRot = glm::normalize(glm::vec3(0, 1, 0) - camPos);
+	camera = new Camera(screenSize.x, screenSize.y, camPos);
+	//camera->Orientation = camRot;
 
-	Scene::LoadScene(computeShader, 0);
+	Scene::LoadScene(computeShader, 3);
 
-	samplesPerPixel = 1;
-	maxBounces = 5;
+	denoiseEnabled = false;
+	samplesPerPixel = 2;
+	desiredSamples = 1;
+	maxBounces = 30;
 	computeShader->Activate();
 	computeShader->setInt("samplesPerPixel", samplesPerPixel);
 	computeShader->setInt("maxBounces", maxBounces);
@@ -270,6 +323,8 @@ void Main::Update(float deltaTime) {
 	shader->Activate();
 
 	camera->Update(deltaTime, window, shader, screenSize);
+
+	std::cout << "cam pos: (" << camera->Position.x << ", " << camera->Position.y << ", " << camera->Position.z << "), cam rot: (" << camera->Orientation.x << ", " << camera->Orientation.y << ", " << camera->Orientation.z << ")\n";
 }
 
 void Main::setShaderUniforms(Shader* shader) {
@@ -283,7 +338,12 @@ void Main::setShaderUniforms(Shader* shader) {
 }
 
 void Main::DrawBoxes(Shader* shader) {
+	if (!drawBoundingBoxes)
+		return;
+
 	setShaderUniforms(shader);
+	shader->setInt("isTextureBound", false);
+	shader->setVec3("baseColorFactor", glm::vec3(1, 0, 0));
 	for (Box* box : Box::instances)
 		box->draw(shader);
 }
@@ -301,15 +361,14 @@ void Main::FramebufferSizeCallback(GLFWwindow* window, int width, int height) {
 	screenSize = { float(width), float(height) };
 	glfwSetWindowSize(window, screenSize.x, screenSize.y);
 
-	// update texuture size
-	glViewport(0, 0, screenSize.x, screenSize.y);
-	glBindTexture(GL_TEXTURE_2D, quadTexture);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, screenSize.x, screenSize.y, 0, GL_RGBA, GL_FLOAT, nullptr);
-	glBindImageTexture(0, quadTexture, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
-	glBindTexture(GL_TEXTURE_2D, 0);
+
 }
 
 void Main::KeyCallback(GLFWwindow* window, int key, int scancode, int action, int mods) {
+	if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) {
+		glfwSetWindowShouldClose(window, true);
+	}
+
 	if (key == GLFW_KEY_E && action == GLFW_PRESS) {
 		Main::rayTraceEnabled = !Main::rayTraceEnabled;
 	}
@@ -320,7 +379,7 @@ void Main::KeyCallback(GLFWwindow* window, int key, int scancode, int action, in
 
 	if (key == GLFW_KEY_R && action == GLFW_PRESS) { // render
 		rayTraceEnabled = true;
-		Renderer::StartRender(screenSize.x, screenSize.y, samplesPerPixel, maxBounces);
+		Renderer::StartRender(screenSize.x, screenSize.y, desiredSamples, maxBounces);
 	}
 
 	if (key == GLFW_KEY_L && action == GLFW_PRESS) { // toggle recording
@@ -334,6 +393,19 @@ void Main::KeyCallback(GLFWwindow* window, int key, int scancode, int action, in
 	if (key == GLFW_KEY_N && action == GLFW_PRESS) {
 		denoiseEnabled = !denoiseEnabled;
 	}
+
+	if (key == GLFW_KEY_EQUAL && action == GLFW_PRESS) { // increase spp
+		increaseSampleCount();
+	}
+
+	if (key == GLFW_KEY_MINUS && action == GLFW_PRESS) { // decrease spp
+		decreaseSampleCount();
+	}
+
+	if (key == GLFW_KEY_M && action == GLFW_PRESS) {
+		drawBoundingBoxes = !drawBoundingBoxes;
+		std::cout << "switched: " << drawBoundingBoxes << "\n";
+	}
 }
 
 std::vector<float> Main::rgbaTOrgb(std::vector<float>& rgba) {
@@ -344,4 +416,25 @@ std::vector<float> Main::rgbaTOrgb(std::vector<float>& rgba) {
 		rgb[i*3+2] = rgba[i*4+2];
 	}
 	return rgb;
+}
+
+void Main::increaseSampleCount() {
+	samplesPerPixel += 1;
+	computeShader->Activate();
+	computeShader->setInt("samplesPerPixel", samplesPerPixel);
+	std::cout << "Samples per pixel: " << samplesPerPixel << "\n";
+}
+
+void Main::decreaseSampleCount() {
+	if (samplesPerPixel > 1)
+		samplesPerPixel -= 1;
+	computeShader->Activate();
+	computeShader->setInt("samplesPerPixel", samplesPerPixel);
+	std::cout << "Samples per pixel: " << samplesPerPixel << "\n";
+}
+
+void Main::ClearOutput() {
+	framesRendered = 0;
+	float clearColor[4] = { 0, 0, 0, 1 };
+	glClearTexImage(quadTexture->ID, 0, GL_RGBA, GL_FLOAT, &clearColor);
 }

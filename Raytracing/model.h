@@ -22,9 +22,11 @@ struct MaterialData {
 	float roughnessFactor = 1.f;
 
 	float ior = 1.f;
-	float pad1[3];
+	float clearCoat;
+	float clearCoatRoughness;
+	float emission;
 
-	MaterialData(GLuint64 _baseColorTexture, GLuint64 _normalTexture, GLuint64 _metallicRoughnessTexture, int _hasBaseTexture, int _hasNormalTexture, int _hasMetallicRoughnessTexture, glm::vec4 _baseColorFactor, float _metallicFactor, float _roughnessFactor, float _transmissionFactor, float _ior) :
+	MaterialData(GLuint64 _baseColorTexture, GLuint64 _normalTexture, GLuint64 _metallicRoughnessTexture, int _hasBaseTexture, int _hasNormalTexture, int _hasMetallicRoughnessTexture, glm::vec4 _baseColorFactor, float _metallicFactor, float _roughnessFactor, float _transmissionFactor, float _ior, float _clearCoat, float _clearCoatRoughness, float _emission) :
 		baseColorTexture(_baseColorTexture),
 		normalTexture(_normalTexture),
 		metallicRoughnessTexture(_metallicRoughnessTexture),
@@ -35,7 +37,10 @@ struct MaterialData {
 		metallicFactor(_metallicFactor),
 		roughnessFactor(_roughnessFactor),
 		transmissionFactor(_transmissionFactor),
-		ior(_ior)
+		ior(_ior),
+		clearCoat(_clearCoat),
+		clearCoatRoughness(_clearCoatRoughness),
+		emission(_emission)
 	{};
 };
 
@@ -205,7 +210,7 @@ private:
 	// Interprets the binary data into floats, indices, and textures
 	std::vector<float> getFloats(json accessor);
 	std::vector<GLuint> getIndices(json accessor);
-	std::vector<Texture> getTextures(json primitives);
+	std::vector<Texture> getTextures(json primitives, std::vector<glm::vec3>& baseColorFactors);
 
 	// Assembles all the floats into vertices
 	std::vector<Vertex> assembleVertices

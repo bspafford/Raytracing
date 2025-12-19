@@ -1,0 +1,794 @@
+#version 430 core
+#extension GL_ARB_bindless_texture : enable
+#extension GL_ARB_gpu_shader_int64 : enable
+#extension GL_NV_shader_atomic_float : enable
+
+layout (local_size_x = 8, local_size_y = 4, local_size_z = 1) in;
+	
+// images 
+layout(rgba32f, binding = 0) uniform image2D imgOutput;
+layout(rgba32f, binding = 1) uniform image2D albedoOutput;
+layout(rgba32f, binding = 2) uniform image2D normalOutput;
+layout(rgba32f, binding = 3) uniform image2D depthOutput;
+
+struct Vertex {
+	vec3 position;
+    vec3 normal;
+    vec3 color;
+    vec2 texUV;
+	vec4 tangent;
+};
+
+struct MaterialData {
+	vec4 baseColorFactor;
+
+	int64_t baseColorTexture;
+	int hasBaseTexture;
+	float transmissionFactor;
+
+	int64_t normalTexture;
+	int hasNormalTexture;
+	float metallicFactor;
+
+	int64_t metallicRoughnessTexture;
+	int hasMetallicRoughnessTexture;
+	float roughnessFactor;
+
+	float ior;
+	float clearCoat;
+	float clearCoatRoughness;
+	float emission;
+};
+
+struct BoundingBox {
+	vec3 minLoc;
+	vec3 maxLoc;
+	uint isLeaf;
+	ivec4 children;
+};
+
+struct Triangle {
+	uvec3 indices;
+	vec3 p1;
+	vec3 p2;
+	vec3 p3;
+	vec3 centroidLoc;
+	vec3 minBounds;
+	vec3 maxBounds;
+	uint meshIndex;
+	uint materialIndex;
+	uint pad1[2];
+};
+
+struct Ray {
+	vec3 loc;
+	vec3 dir;
+	vec3 strength;
+};
+
+struct Light {
+	vec3 loc;
+	float strength;
+	vec3 dir;
+	uint lightType;
+	vec3 color;		float pad1;
+};
+
+// variables
+layout(std430, binding = 0) buffer VertexBuffer { Vertex vertices[]; };
+layout(std430, binding = 1) buffer MeshProj { mat4 meshProj[]; };
+layout(std430, binding = 2) buffer MaterialList { MaterialData materialList[]; };
+layout(std430, binding = 3) buffer BoundingBoxList { BoundingBox boundingBoxList[]; };
+layout(std430, binding = 4) buffer Triangles { Triangle triangleList[]; };
+layout(std430, binding = 5) buffer Lights { Light lights[]; };
+
+uniform int numLights;
+uniform bool hasSun;
+
+uniform mat4 projection;
+uniform mat4 invProj;
+uniform vec3 camPos;
+uniform vec3 camForward;
+uniform vec3 camRight;
+uniform vec3 camUp;
+uniform mat4 view;
+uniform mat4 invView;
+uniform float aspect;
+uniform float fov;
+uniform int framesRendered;
+
+uniform int samplesPerPixel;
+uniform int maxBounces;
+
+uniform vec2 offset;
+
+bool RayIntersectsTriangle(vec3 orig, vec3 dir, vec3 v0, vec3 v1, vec3 v2, out vec3 hitLoc) {
+    vec3 e1 = v1 - v0;
+    vec3 e2 = v2 - v0;
+    vec3 p = cross(dir, e2);
+    float det = dot(e1, p);
+
+	bool backFaceCulling = true;
+	float val = backFaceCulling ? det : abs(det);
+    if (val < 1e-8) return false;
+
+    float invDet = 1.0 / det;
+    vec3 s = orig - v0;
+    float u = dot(s, p) * invDet;
+    if (u < 0.0 || u > 1.0) return false;
+
+    vec3 q = cross(s, e1);
+    float v = dot(dir, q) * invDet;
+    if (v < 0.0 || u + v > 1.0) return false;
+
+    float t = dot(e2, q) * invDet;
+    if (t < 1e-8) return false;
+
+    hitLoc = orig + dir * t;
+    return true;
+}
+
+struct Hit {
+	vec3 hitLoc;
+	Triangle triangle;
+};
+
+vec3 barycentric(Hit hit) {
+	vec3 p = hit.hitLoc;
+	vec3 a = hit.triangle.p1;
+	vec3 b = hit.triangle.p2;
+	vec3 c = hit.triangle.p3;
+	
+    vec3 v0 = b - a;
+    vec3 v1 = c - a;
+    vec3 v2 = p - a;
+    float d00 = dot(v0, v0);
+    float d01 = dot(v0, v1);
+    float d11 = dot(v1, v1);
+    float d20 = dot(v2, v0);
+    float d21 = dot(v2, v1);
+    float denom = d00 * d11 - d01 * d01;
+    float v = (d11 * d20 - d01 * d21) / denom;
+    float w = (d00 * d21 - d01 * d20) / denom;
+    float u = 1.0 - v - w;
+    return vec3(u, v, w);
+}
+
+bool intersectAABB(const vec3 rayOrigin, const vec3 rayDir, const vec3 aabbMin, const vec3 aabbMax) {
+    vec3 invDir = 1.0f / rayDir;
+
+    vec3 t0 = (aabbMin - rayOrigin) * invDir;
+    vec3 t1 = (aabbMax - rayOrigin) * invDir;
+
+    vec3 tmin = min(t0, t1);
+    vec3 tmax = max(t0, t1);
+
+    float tEnter = max(max(tmin.x, tmin.y), tmin.z);
+    float tExit  = min(min(tmax.x, tmax.y), tmax.z);
+
+    return tExit >= tEnter && tExit >= 0.0f;
+}
+
+float fresnelReflectance(vec3 I, vec3 N, float ior1, float ior2) {
+    float cosi = clamp(dot(-I, N), -1.0, 1.0);
+    float r0 = (ior1 - ior2) / (ior1 + ior2);
+    r0 = r0 * r0;
+    return r0 + (1.0 - r0) * pow(1.0 - cosi, 5.0);
+}
+
+vec3 sampleGGX(vec3 N, float rand1, float rand2, float alpha) {
+	if (alpha == 0.f)
+		return N;
+
+    // --- 0. Prevent degenerate parameters ---
+    rand1  = clamp(rand1, 0.0001, 0.9999);
+    rand2  = clamp(rand2, 0.0001, 0.9999);
+    alpha  = max(alpha, 0.0001);
+    float a2 = alpha * alpha;
+
+    // --- 1. GGX spherical sampling (tangent space) ---
+    float phi = 2.0 * 3.141592653589793 * rand1;
+
+    float denom = 1.0 + (a2 - 1.0) * rand2;
+    denom = max(denom, 0.000001);    // avoid division by zero
+
+    float cosTheta = sqrt((1.0 - rand2) / denom);
+    cosTheta = clamp(cosTheta, -1.0, 1.0);
+
+    float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+
+    vec3 H_tangent = vec3(
+        sinTheta * cos(phi),
+        sinTheta * sin(phi),
+        cosTheta
+    );
+
+    // --- 2. Build a stable tangent basis around N ---
+    // Use a numerically stable method (Frisvad 2012)
+    vec3 T, B;
+    if (abs(N.z) < 0.999)
+        T = normalize(cross(vec3(0.0, 0.0, 1.0), N));
+    else
+        T = normalize(cross(vec3(1.0, 0.0, 0.0), N));
+
+    B = cross(N, T);
+
+    // --- 3. Transform tangent -> world space ---
+    vec3 H =
+        T * H_tangent.x +
+        B * H_tangent.y +
+        N * H_tangent.z;
+
+    float lenH = length(H);
+    if (lenH < 1e-6)   // fallback for degenerate cases
+        return N;
+
+    return H / lenH;
+}
+
+bool lineCast(vec3 startPos, vec3 startDir, out Hit hit) {
+	bool useBVH = true;
+	if (useBVH) {
+		bool didHit = false;
+		float closestDist = 3.40282347e+38;
+		const uint stackSize = 64;
+		uint stack[stackSize];
+		uint stackPtr = 0;
+		stack[stackPtr++] = 0;
+
+		while (stackPtr > 0) {
+			uint nodeIndex = stack[--stackPtr];
+			BoundingBox node = boundingBoxList[nodeIndex];
+
+			// test left and right for AABB intersection
+			if (intersectAABB(startPos, startDir, node.minLoc, node.maxLoc)) {
+				// test triangle in leaf
+				if (node.isLeaf == 1) { // at leaf node
+					for (int i = 0; i < 4; i++) { // loop through 1-4 triangles 
+						if (node.children[i] != -1) {
+							Triangle triangle = triangleList[node.children[i]];
+
+							vec3 p1 = vec3(meshProj[triangle.meshIndex] * vec4(vertices[triangle.indices.x].position, 1.f));
+							vec3 p2 = vec3(meshProj[triangle.meshIndex] * vec4(vertices[triangle.indices.y].position, 1.f));
+							vec3 p3 = vec3(meshProj[triangle.meshIndex] * vec4(vertices[triangle.indices.z].position, 1.f));
+
+							vec3 _hitLoc;
+							if (RayIntersectsTriangle(startPos, startDir, p1, p2, p3, _hitLoc)) {
+								float newDist = distance(startPos, _hitLoc);
+								if (newDist < closestDist) {
+									didHit = true;
+									hit.hitLoc = _hitLoc;
+									closestDist = newDist;
+
+									hit.triangle = triangle;
+								}
+							}
+						}
+					}
+				} else { // hit bounding box, not at leaf node
+					if (node.children.x != -1 && stackPtr < 64)
+						stack[stackPtr++] = node.children.x; // left child;
+					if (node.children.y != -1 && stackPtr < 64)
+						stack[stackPtr++] = node.children.y; // right child;
+				}
+			}
+		}
+
+		return didHit;
+	} else {
+	/*
+		bool didHit = false;
+		float closestDist = 3.40282347e+38;
+		for (int i = 0; i < triangleList.length(); i++) {
+			Triangle triangle = triangleList[i];
+
+			vec3 p1 = vec3(meshProj[triangle.meshIndex] * vec4(vertices[triangle.indices.x].position, 1.f));
+			vec3 p2 = vec3(meshProj[triangle.meshIndex] * vec4(vertices[triangle.indices.y].position, 1.f));
+			vec3 p3 = vec3(meshProj[triangle.meshIndex] * vec4(vertices[triangle.indices.z].position, 1.f));
+
+			vec3 _hitLoc;
+			if (RayIntersectsTriangle(startPos, startDir, p1, p2, p3, _hitLoc)) {
+				float newDist = distance(startPos, _hitLoc);
+				if (newDist < closestDist) {
+					didHit = true;
+					hit.hitLoc = _hitLoc;
+					closestDist = newDist;
+
+					hit.triangle = triangle;
+				}
+			}
+		}
+
+		return didHit;
+		//*/
+
+		bool didHit = false;
+		for (int i = 0; i < triangleList.length(); i++) {
+			Triangle triangle = triangleList[i];
+
+			vec3 p1 = vec3(meshProj[triangle.meshIndex] * vec4(vertices[triangle.indices.x].position, 1.f));
+			vec3 p2 = vec3(meshProj[triangle.meshIndex] * vec4(vertices[triangle.indices.y].position, 1.f));
+			vec3 p3 = vec3(meshProj[triangle.meshIndex] * vec4(vertices[triangle.indices.z].position, 1.f));
+
+			vec3 _hitLoc;
+			if (RayIntersectsTriangle(startPos, startDir, p1, p2, p3, _hitLoc)) {
+				didHit = true;
+				hit.hitLoc = _hitLoc;
+				hit.triangle = triangle;
+				return true;
+			}
+		}
+
+		return false;
+	}
+}
+
+
+/*
+bool lineCast(vec3 startPos, vec3 startDir, out Hit hit) {
+	for (int i = 0; i < triangleList.length(); i++) {
+		Triangle triangle = triangleList[i];
+
+		vec3 p1 = vec3(meshProj[triangle.meshIndex] * vec4(vertices[triangle.indices.x].position, 1.f));
+		vec3 p2 = vec3(meshProj[triangle.meshIndex] * vec4(vertices[triangle.indices.y].position, 1.f));
+		vec3 p3 = vec3(meshProj[triangle.meshIndex] * vec4(vertices[triangle.indices.z].position, 1.f));
+
+		vec3 _hitLoc;
+		if (RayIntersectsTriangle(startPos, startDir, p1, p2, p3, _hitLoc)) {
+			hit.hitLoc = _hitLoc;
+			hit.triangle = triangle;
+			return true;
+		}
+	}
+	return false;
+}
+*/
+
+/*
+bool lineCast(vec3 startPos, vec3 startDir, out Hit hit) {
+	bool didHit = false;
+	float closestDist = 3.40282347e+38;
+	for (int i = 0; i < triangleList.length(); i++) {
+		Triangle triangle = triangleList[i];
+
+		vec3 p1 = vec3(meshProj[triangle.meshIndex] * vec4(vertices[triangle.indices.x].position, 1.f));
+		vec3 p2 = vec3(meshProj[triangle.meshIndex] * vec4(vertices[triangle.indices.y].position, 1.f));
+		vec3 p3 = vec3(meshProj[triangle.meshIndex] * vec4(vertices[triangle.indices.z].position, 1.f));
+
+		vec3 _hitLoc;
+		if (RayIntersectsTriangle(startPos, startDir, p1, p2, p3, _hitLoc)) {
+			float newDist = distance(startPos, _hitLoc);
+			if (newDist < closestDist) {
+				didHit = true;
+				hit.hitLoc = _hitLoc;
+				closestDist = newDist;
+
+				hit.triangle = triangle;
+			}
+		}
+	}
+	return didHit;
+}
+*/
+
+uint initRNG(uvec2 pixel, uint sampleIndex, uint frame) {
+    uint seed = pixel.x * 1973u
+              + pixel.y * 9277u
+              + sampleIndex  * 26699u
+              + frame   * 104729u;
+    return seed | 1u; // avoid zero state
+}
+
+uint pcg(inout uint state) {
+    uint old = state;
+    state = old * 747796405u + 2891336453u;
+    uint xorshifted = ((old >> ((old >> 28u) + 4u)) ^ old) * 277803737u;
+    return (xorshifted >> 22u) ^ xorshifted;
+}
+
+float rand(inout uint state) {
+    return float(pcg(state)) * (1.0 / 4294967296.0);
+}
+
+vec2 rand2(inout uint state) {
+    return vec2(rand(state), rand(state));
+}
+
+	/*
+void main() {
+	const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy + offset);
+	const ivec2 size = imageSize(imgOutput);
+
+	// return if off screen
+	if (pixel.x >= size.x || pixel.y >= size.y) return;
+
+	vec3 color = vec3(0.0, 1.0, 1.0);
+
+	imageStore(imgOutput, pixel, vec4(color, 1.0));
+}
+	*/
+
+	// axis color
+
+	/*
+void main() {
+	const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy + offset);
+	const ivec2 size = imageSize(imgOutput);
+
+	// return if off screen
+	if (pixel.x >= size.x || pixel.y >= size.y) return;
+
+	// ray direction
+	vec2 uv = vec2(pixel) / vec2(size) * 2.0 - 1.0;
+	uv.x *= aspect;
+	float px = uv.x * tan(radians(fov) / 2.0);
+	float py = uv.y * tan(radians(fov) / 2.0);
+	vec3 rayDir = normalize(camForward + px * camRight + py * camUp);
+
+	imageStore(imgOutput, pixel, vec4(rayDir, 1.0));
+}
+*/
+
+	// triangle hit test
+	//float brightness = random(pixel);
+	//float brightness = hash11(pixel.x + pixel.y);
+	//float brightness = hash11(pixel.x * pixel.y * 3.17);
+	//float brightness = hash13(vec3(pixel.x, pixel.y, 123));
+	//imageStore(imgOutput, pixel, vec4(vec3(brightness), 1.f));
+	//return;
+
+
+	/*
+void main() {
+	const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy + offset);
+	const ivec2 size = imageSize(imgOutput);
+
+	// return if off screen
+	if (pixel.x >= size.x || pixel.y >= size.y) return;
+
+	// ray direction
+	vec2 uv = vec2(pixel) / vec2(size) * 2.0 - 1.0;
+	uv.x *= aspect;
+	float px = uv.x * tan(radians(fov) / 2.0);
+	float py = uv.y * tan(radians(fov) / 2.0);
+	vec3 rayDir = normalize(camForward + px * camRight + py * camUp);
+	 
+	vec4 color = vec4(0, 0, 0, 1);
+
+	Hit hit;
+	if (lineCast(camPos, rayDir, hit))
+		color = materialList[hit.triangle.materialIndex].baseColorFactor;
+
+	imageStore(imgOutput, pixel, color);
+}
+*/
+
+	// reflections
+/*
+void main() {
+	const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy + offset);
+	const ivec2 size = imageSize(imgOutput);
+	vec2 uv = vec2(pixel) / vec2(size) * 2.0 - 1.0;
+	uv.x *= aspect;
+	float px = uv.x * tan(radians(fov) / 2.0);
+	float py = uv.y * tan(radians(fov) / 2.0);
+	vec3 rayDir = (camForward + px * camRight + py * camUp);
+	Ray ray = Ray(camPos, rayDir, vec3(1));
+
+	vec4 color = vec4(0, 0, 0, 1);
+
+	for (int bounce = 0; bounce < maxBounces; bounce++) {
+		Hit hit;
+		if (!lineCast(ray.loc, ray.dir, hit))
+			break;
+		
+		// indices
+		uint i1 = hit.triangle.indices.x;
+		uint i2 = hit.triangle.indices.y;
+		uint i3 = hit.triangle.indices.z;
+
+		// Barycentric coordinates
+		vec3 bary = barycentric(hit);
+
+		// material data
+		vec2 uv1 = vertices[i1].texUV;
+		vec2 uv2 = vertices[i2].texUV;
+		vec2 uv3 = vertices[i3].texUV;
+		vec2 hitUV = uv1 * bary.x + uv2 * bary.y + uv3 * bary.z;
+
+		// Color
+		MaterialData material = materialList[hit.triangle.materialIndex];
+		vec3 baseColor = material.baseColorFactor.xyz;
+		if (material.hasBaseTexture == 1)
+			baseColor = texture(sampler2D(material.baseColorTexture), hitUV).rgb;
+	
+		color.rgb += baseColor * ray.strength;
+		ray.strength *= baseColor;
+		if (length(ray.strength) < .1)
+			break;
+
+		// Normal
+		vec3 n1 = vec3(meshProj[hit.triangle.meshIndex] * vec4(vertices[i1].normal, 0.f));
+		vec3 n2 = vec3(meshProj[hit.triangle.meshIndex] * vec4(vertices[i2].normal, 0.f));
+		vec3 n3 = vec3(meshProj[hit.triangle.meshIndex] * vec4(vertices[i3].normal, 0.f));
+		vec3 hitNormal = (n1 * bary.x + n2 * bary.y + n3 * bary.z);
+
+		// Update Ray
+		ray.loc = hit.hitLoc + hitNormal * 1e-5;
+		ray.dir = reflect(ray.dir, hitNormal);
+	}
+
+	imageStore(imgOutput, pixel, color);
+}
+*/
+
+// roughness, just using 3 random values: -1 to 1
+
+/*
+void main() {
+	const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy + offset);
+	const ivec2 size = imageSize(imgOutput);
+	vec2 uv = vec2(pixel) / vec2(size) * 2.0 - 1.0;
+	uv.x *= aspect;
+	float px = uv.x * tan(radians(fov) / 2.0);
+	float py = uv.y * tan(radians(fov) / 2.0);
+	vec3 rayDir = (camForward + px * camRight + py * camUp);
+	Ray ray = Ray(camPos, rayDir, vec3(1));
+
+	vec4 color = vec4(0, 0, 0, 1);
+
+	uint seed = initRNG(pixel, 1, 1);
+
+	for (int bounce = 0; bounce < maxBounces; bounce++) {
+		Hit hit;
+		if (!lineCast(ray.loc, ray.dir, hit))
+			break;
+		
+		// indices
+		uint i1 = hit.triangle.indices.x;
+		uint i2 = hit.triangle.indices.y;
+		uint i3 = hit.triangle.indices.z;
+
+		// Barycentric coordinates
+		vec3 bary = barycentric(hit);
+
+		// material data
+		vec2 uv1 = vertices[i1].texUV;
+		vec2 uv2 = vertices[i2].texUV;
+		vec2 uv3 = vertices[i3].texUV;
+		vec2 hitUV = uv1 * bary.x + uv2 * bary.y + uv3 * bary.z;
+
+		// Color
+		MaterialData material = materialList[hit.triangle.materialIndex];
+		vec3 baseColor = material.baseColorFactor.xyz;
+		if (material.hasBaseTexture == 1)
+			baseColor = texture(sampler2D(material.baseColorTexture), hitUV).rgb;
+	
+		color.rgb += baseColor * ray.strength;
+		ray.strength *= baseColor;
+		if (length(ray.strength) < .1)
+			break;
+
+		// Normal
+		vec3 n1 = vec3(meshProj[hit.triangle.meshIndex] * vec4(vertices[i1].normal, 0.f));
+		vec3 n2 = vec3(meshProj[hit.triangle.meshIndex] * vec4(vertices[i2].normal, 0.f));
+		vec3 n3 = vec3(meshProj[hit.triangle.meshIndex] * vec4(vertices[i3].normal, 0.f));
+		vec3 hitNormal = (n1 * bary.x + n2 * bary.y + n3 * bary.z);
+
+		// Update Ray
+		ray.loc = hit.hitLoc + hitNormal * 1e-5;
+
+		float randX = rand(seed) * 2.f - 1.f; // (0, 1) -> (-1, 1)
+		float randY = rand(seed) * 2.f - 1.f; // (0, 1) -> (-1, 1)
+		float randZ = rand(seed) * 2.f - 1.f; // (0, 1) -> (-1, 1)
+
+		vec3 newDir = normalize(vec3(randX, randY, randZ));
+
+		// Flips direction if it goes into the object
+		if (dot(hitNormal, newDir) < 0)
+			newDir = -newDir;
+
+		ray.dir = newDir;
+	}
+
+	imageStore(imgOutput, pixel, color);
+}
+*/
+
+// roughness multiple rays
+
+void main() {
+	const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy + offset);
+	const ivec2 size = imageSize(imgOutput);
+	vec2 uv = vec2(pixel) / vec2(size) * 2.0 - 1.0;
+	uv.x *= aspect;
+	float px = uv.x * tan(radians(fov) / 2.0);
+	float py = uv.y * tan(radians(fov) / 2.0);
+	vec3 rayDir = (camForward + px * camRight + py * camUp);
+	Ray ray = Ray(camPos, rayDir, vec3(1));
+
+	vec4 color = vec4(0, 0, 0, 1);
+
+	// . . .
+	const float rayStrengthCutoff = .01f / float(samplesPerPixel);
+	const float initialRayStrength = 1.f / float(samplesPerPixel);
+
+	for (int r = 0; r < samplesPerPixel; ++r) {
+		uint seed = initRNG(pixel, r, framesRendered);
+
+		vec2 uv = (vec2(pixel) + rand2(seed)) / vec2(size) * 2.0 - 1.0;
+		uv.x *= aspect;
+		float px = uv.x * tan(radians(fov) / 2.0);
+		float py = uv.y * tan(radians(fov) / 2.0);
+
+		vec3 rayStart = camPos;
+		vec3 rayDir = (camForward + px * camRight + py * camUp);
+
+		//vec3 rayDir = (camForward + px * camRight + py * camUp);
+		Ray ray = Ray(rayStart, rayDir, vec3(1));
+		for (int bounce = 0; bounce < maxBounces; bounce++) {
+			// . . .
+		
+
+			Hit hit;
+			if (!lineCast(ray.loc, ray.dir, hit))
+				break;
+		
+			// indices
+			uint i1 = hit.triangle.indices.x;
+			uint i2 = hit.triangle.indices.y;
+			uint i3 = hit.triangle.indices.z;
+
+			// Barycentric coordinates
+			vec3 bary = barycentric(hit);
+
+			// material data
+			vec2 uv1 = vertices[i1].texUV;
+			vec2 uv2 = vertices[i2].texUV;
+			vec2 uv3 = vertices[i3].texUV;
+			vec2 hitUV = uv1 * bary.x + uv2 * bary.y + uv3 * bary.z;
+
+			// Color
+			MaterialData material = materialList[hit.triangle.materialIndex];
+			vec3 baseColor = material.baseColorFactor.xyz;
+			if (material.hasBaseTexture == 1)
+				baseColor = texture(sampler2D(material.baseColorTexture), hitUV).rgb;
+	
+			//color.rgb += baseColor * ray.strength;
+
+			// . . .
+
+			color.rgb += material.emission * 10.f * baseColor * ray.strength;
+			ray.strength *= baseColor;
+			float p = max(ray.strength.r, max(ray.strength.g, ray.strength.b));
+			if (rand(seed) > p)
+				break;
+			ray.strength /= p;
+			//if (length(ray.strength) < .1)
+				//break;
+
+			// . . .
+
+
+			// Normal
+			vec3 n1 = vec3(meshProj[hit.triangle.meshIndex] * vec4(vertices[i1].normal, 0.f));
+			vec3 n2 = vec3(meshProj[hit.triangle.meshIndex] * vec4(vertices[i2].normal, 0.f));
+			vec3 n3 = vec3(meshProj[hit.triangle.meshIndex] * vec4(vertices[i3].normal, 0.f));
+			vec3 hitNormal = (n1 * bary.x + n2 * bary.y + n3 * bary.z);
+
+			// Update Ray
+			ray.loc = hit.hitLoc + hitNormal * 1e-5;
+
+
+			float randX = rand(seed) * 2.f - 1.f; // (0, 1) -> (-1, 1)
+			float randY = rand(seed) * 2.f - 1.f; // (0, 1) -> (-1, 1)
+			float randZ = rand(seed) * 2.f - 1.f; // (0, 1) -> (-1, 1)
+
+			vec3 reflectDir = reflect(ray.dir, hitNormal);
+			vec3 roughDir = normalize(vec3(randX, randY, randZ));
+
+			// Flips direction if it goes into the object
+			if (dot(hitNormal, roughDir) < 0)
+				roughDir = -roughDir;
+
+			vec3 newDir = mix(reflectDir, roughDir, material.roughnessFactor);
+
+			ray.dir = newDir;
+		}
+	}
+
+	//imageStore(imgOutput, pixel, color);
+	vec4 oldColor = imageLoad(imgOutput, pixel);
+	vec4 newColor = color; // current frame
+	vec4 accum = oldColor + (newColor - oldColor) / float(framesRendered);
+	imageStore(imgOutput, pixel, accum);
+	imageStore(imgOutput, pixel, color);
+}
+
+
+// rand test
+/*
+float rand1(vec2 pixel) {
+	return fract(sin(pixel.x * 12.358f + pixel.y * 68.501f) * 5812.681f);
+}
+float rand1(vec3 pixel) {
+	return fract(sin(pixel.x * 12.358f + pixel.y * 68.501f + pixel.z * 651.559f) * 5812.681f);
+}
+
+void main() {
+	const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy + offset);
+	const ivec2 size = imageSize(imgOutput);
+	
+	vec2 uv = vec2(pixel) / vec2(size) * 2.0 - 1.0;
+	uv.x *= aspect;
+	float px = uv.x * tan(radians(fov) / 2.0);
+	float py = uv.y * tan(radians(fov) / 2.0);
+	vec3 rayDir = (camForward + px * camRight + py * camUp);
+	vec3 rayStart = camPos;
+
+	//float rand = rand1(pixel);
+
+
+	float rand = rand1(vec3(pixel, 581.658f) * rayDir);
+
+
+	imageStore(imgOutput, pixel, vec4(rand, rand, rand, 1));
+}
+*/
+
+/*
+float rand1(vec3 pixel) {
+	return fract(sin(pixel.x * 12.358f + pixel.y * 68.501f + pixel.z * 651.559f) * 5812.681f);
+}
+
+void main() {
+	const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy + offset);
+	const ivec2 size = imageSize(imgOutput);
+	
+	vec2 uv = vec2(pixel) / vec2(size) * 2.0 - 1.0;
+	uv.x *= aspect;
+	float px = uv.x * tan(radians(fov) / 2.0);
+	float py = uv.y * tan(radians(fov) / 2.0);
+	vec3 rayDir = (camForward + px * camRight + py * camUp);
+	vec3 rayStart = camPos;
+
+	float randx = rand1(vec3(pixel, 581.658f) * rayDir);
+	float randy = rand1(vec3(pixel, 110.501f) + camPos);
+	float randz = rand1(vec3(pixel, 912.068f) * rayDir * 17.512f);
+
+	imageStore(imgOutput, pixel, vec4(randx, randy, randz, 1));
+}`
+*/
+
+/*
+float rand1(inout uint seed) {
+	uint old = seed;
+	seed = (seed + 512812856u) * (seed + 863581224u) * (seed + 1295812u);
+	return float(old) / 4294967295.f;
+}
+
+uint seedInit(uvec2 pixel) {
+	return (pixel.x * 123518u + pixel.y * 2651559u) * 58120158u;
+}
+
+// rand test
+void main() {
+	const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy + offset);
+	const ivec2 size = imageSize(imgOutput);
+	
+	vec2 uv = vec2(pixel) / vec2(size) * 2.0 - 1.0;
+	uv.x *= aspect;
+	float px = uv.x * tan(radians(fov) / 2.0);
+	float py = uv.y * tan(radians(fov) / 2.0);
+	vec3 rayDir = (camForward + px * camRight + py * camUp);
+	vec3 rayStart = camPos;
+
+	uint seed = seedInit(uvec2(pixel));
+	float rx = rand1(seed);
+	float ry = rand1(seed);
+	float rz = rand1(seed);
+
+
+	imageStore(imgOutput, pixel, vec4(rx, ry, rz, 1));
+}
+*/

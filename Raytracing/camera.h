@@ -47,5 +47,8 @@ public:
 	void Inputs(GLFWwindow* window, float deltaTime);
 
 	void Update(float deltaTime, GLFWwindow* window, Shader* shader, glm::vec2 screenSize);
+
+	glm::vec3 prevPos;
+	glm::vec3 prevOrientation;
 };
 #endif

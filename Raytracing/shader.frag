@@ -7,7 +7,8 @@ in vec3 Normal;
 in vec3 crntPos;
 
 uniform sampler2D baseTexture;
-uniform vec3 color;
+uniform bool isTextureBound;
+uniform vec3 baseColorFactor;
 uniform vec3 camPos;
 
 struct Light {
@@ -43,7 +44,12 @@ void main() {
 	else
 		light = pointLight();
 
+	vec4 color;
+	//if (isTextureBound)
+		color = texture(baseTexture, texCoord);
+	//else
+		color = vec4(baseColorFactor, 1.f);
 
-	//FragColor = light * texture(baseTexture, texCoord);
-	FragColor = texture(baseTexture, texCoord);
+	FragColor = light * color;
+	//FragColor = 2 * color;
 }

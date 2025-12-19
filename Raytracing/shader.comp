@@ -35,7 +35,9 @@ struct MaterialData {
 	float roughnessFactor;
 
 	float ior;
-	float pad1[3];
+	float clearCoat;
+	float clearCoatRoughness;
+	float emission;
 };
 
 struct BoundingBox {
@@ -63,7 +65,6 @@ struct Ray {
 	vec3 dir;
 	vec3 strength;
 	bool refracting;
-	bool isActive;
 };
 
 struct Light {
@@ -95,7 +96,9 @@ uniform mat4 view;
 uniform mat4 invView;
 uniform float aspect;
 uniform float fov;
-
+uniform int framesRendered;
+uniform float depthOfField; // how much blur there is
+uniform float focusDistance; // controls where rays converge (so where in space stuff isn't blurry
 uniform int samplesPerPixel;
 uniform int maxBounces;
 
@@ -106,7 +109,10 @@ bool RayIntersectsTriangle(vec3 orig, vec3 dir, vec3 v0, vec3 v1, vec3 v2, out v
     vec3 e2 = v2 - v0;
     vec3 p = cross(dir, e2);
     float det = dot(e1, p);
-    if (abs(det) < 1e-8) return false;
+
+	bool backFaceCulling = true;
+	float val = backFaceCulling ? det : abs(det);
+    if (val < 1e-8) return false;
 
     float invDet = 1.0 / det;
     vec3 s = orig - v0;
@@ -148,24 +154,6 @@ vec3 barycentric(Hit hit) {
     float w = (d00 * d21 - d01 * d20) / denom;
     float u = 1.0 - v - w;
     return vec3(u, v, w);
-}
-
-float hash13(vec3 p)
-{
-    p = fract(p * 0.1031);
-    p += dot(p, p.yzx + 33.33);
-    return fract((p.x + p.y) * p.z);
-}
-
-float hash11(float x)
-{
-    const float K = 0.3183099;  // 1/pi
-    const float K2 = 0.3678794; // 1/e
-
-    x = fract(x * K);
-    x = x * x + x * K2;
-    x = x * x + x * K;
-    return fract(x);
 }
 
 bool intersectAABB(const vec3 rayOrigin, const vec3 rayDir, const vec3 aabbMin, const vec3 aabbMax) {
@@ -289,6 +277,47 @@ bool lineCast(vec3 startPos, vec3 startDir, out Hit hit) {
 	return didHit;
 }
 
+void setImages(ivec2 pixel, vec4 color, vec3 albedoData, vec3 firstHitNormalData, float firstHitDepthData) {
+	vec4 oldColor = imageLoad(imgOutput, pixel);
+	vec4 newColor = color; // current frame
+	vec4 accum = oldColor + (newColor - oldColor) / float(framesRendered);
+	imageStore(imgOutput, pixel, accum);
+}
+
+	//imageStore(imgOutput, pixel, color);
+		/*
+	//vec4 oldColor = imageLoad(imgOutput, pixel);
+	//imageStore(imgOutput, pixel, oldColor + color);
+
+	imageStore(albedoOutput, pixel, vec4(albedoData, 1));
+	imageStore(normalOutput, pixel, vec4(firstHitNormalData / 2.f + 0.5f, 1));
+	imageStore(depthOutput, pixel, vec4(vec3(firstHitDepthData / 255.f), 1));
+	*/
+//}
+
+uint initRNG(uvec2 pixel, uint sampleIndex, uint frame) {
+    uint seed = pixel.x * 1973u
+              + pixel.y * 9277u
+              + sampleIndex  * 26699u
+              + frame   * 104729u;
+    return seed | 1u; // avoid zero state
+}
+
+uint pcg(inout uint state) {
+    uint old = state;
+    state = old * 747796405u + 2891336453u;
+    uint xorshifted = ((old >> ((old >> 28u) + 4u)) ^ old) * 277803737u;
+    return (xorshifted >> 22u) ^ xorshifted;
+}
+
+float rand(inout uint state) {
+    return float(pcg(state)) * (1.0 / 4294967296.0);
+}
+
+vec2 rand2(inout uint state) {
+    return vec2(rand(state), rand(state));
+}
+
 void main() {
 	const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy + offset);
 	const ivec2 size = imageSize(imgOutput);
@@ -301,7 +330,8 @@ void main() {
 	float firstHitDepthData = 0.f;
 
 	// background color
-	const vec4 ambientColor = hasSun ? vec4(0.4431372549, 0.73725490196, 1, 1) : vec4(0, 0, 0, 1);
+	//const vec4 ambientColor = hasSun ? vec4(0.4431372549, 0.73725490196, 1, 1) : vec4(0, 0, 0, 1);
+	const vec4 ambientColor = hasSun ? vec4(29.f/255.f, 31.f/255.f, 37.f/255.f, 1) : vec4(0, 0, 0, 1);
 	vec4 color = vec4(0, 0, 0, 1);
 	const float rayStrengthCutoff = .01f / float(samplesPerPixel);
 	const float initialRayStrength = 1.f / float(samplesPerPixel);
@@ -312,6 +342,7 @@ void main() {
 	for (int r = 0; r < samplesPerPixel; ++r) {
 		// make ray in grid pattern
 		// grid coordinates
+		/*
 		ivec2 g = ivec2(r % N, r / N);
 		// normalize to 0–1 inside the pixel
 		vec2 jitter = (vec2(g) + 0.5) / float(N);
@@ -320,19 +351,58 @@ void main() {
 		uv.x *= aspect;
 		float px = uv.x * tan(radians(fov) / 2.0);
 		float py = uv.y * tan(radians(fov) / 2.0);
-		vec3 rayDir = (camForward + px * camRight + py * camUp);
-		Ray ray = Ray(camPos, rayDir, vec3(initialRayStrength), false, true);
-		for (int bounce = 0; bounce < maxBounces; ++bounce) {
-			if (!ray.isActive) // skips rays that already hit nothing
-				continue;
+		*/
 
+		// simple blur, just increases the size of the jitter so it can scale outside of its own pixel
+		/*
+		float gridScale = 1.0; // increase this for more blur
+
+		ivec2 g = ivec2(r % N, r / N);
+
+		vec2 jitter = (vec2(g) + 0.5) / float(N); // 0..1
+		jitter = (jitter - 0.5) * gridScale + 0.5;
+
+		vec2 uv = (vec2(pixel) + jitter) / vec2(size) * 2.0 - 1.0;
+		uv.x *= aspect;
+		float px = uv.x * tan(radians(fov) / 2.0);
+		float py = uv.y * tan(radians(fov) / 2.0);
+		*/
+
+		uint seed = initRNG(pixel, r, framesRendered);
+
+		vec2 uv = (vec2(pixel) + rand2(seed) * depthOfField) / vec2(size) * 2.0 - 1.0;
+		uv.x *= aspect;
+		float px = uv.x * tan(radians(fov) / 2.0);
+		float py = uv.y * tan(radians(fov) / 2.0);
+
+		// give the ray a random offset, depending on the blur amount
+		// then set the ray direction to the intended direction where the distance is
+		// (camForward + px * camRight + py * camUp);
+
+		vec3 rayStart = vec3(0);
+		vec3 rayDir = vec3(0);
+		if (true) { // depth of field
+			vec2 rand = rand2(seed);
+			float angle = rand.x * 6.2831853;
+			float radius = sqrt(rand.y);
+			vec2 lens = radius * vec2(cos(angle), sin(angle)) * depthOfField;
+			vec4 relativeLoc = vec4(lens, 0.0, 1.0);
+			vec4 worldLoc = invView * relativeLoc;
+			rayStart = worldLoc.xyz;
+			vec3 ogDir = (camForward + px * camRight + py * camUp);
+			vec3 ogPoint = ogDir * focusDistance + camPos; // where the ray would of been at focusDistance
+			rayDir = normalize(ogPoint - rayStart);
+		}
+
+		Ray ray = Ray(rayStart, rayDir, vec3(initialRayStrength), false);
+
+
+		for (int bounce = 0; bounce < maxBounces; ++bounce) {
 			Hit hit;
 			// ambient lighting
 			if (!lineCast(ray.loc, ray.dir, hit)) {
 				color.rgb += ambientColor.rgb * ray.strength;
-				//memoryBarrier();
-				ray.isActive = false;
-				continue;
+				break;
 			}
 
 			// set depth texture data
@@ -392,7 +462,7 @@ void main() {
 				float iorAir = 1.f;
 				float reflectionStrength = fresnelReflectance(ray.dir, normal, iorAir, material.ior);
 				if (!ray.refracting) {
-					float rand = hash13(vec3(pixel * 2.3f, r * bounce * 18.f) * ray.dir + ray.loc);
+					float rand = rand(seed);
 					if (rand > reflectionStrength) { // start refract
 						ray.dir = refract(ray.dir, normal, iorAir / material.ior);
 						ray.loc = hit.hitLoc - normal * 1e-5;
@@ -422,10 +492,34 @@ void main() {
 				}
 			}
 
+			bool isClearCoat = false;
+			if (rand(seed) < material.clearCoat)
+				isClearCoat = true;
+			
 			// roughness
 			// reflects if transmission is 0 or the reflectionStrength was greater than rand
 			if (shouldReflect) { // makes sure the ray wasn't already updated
-				vec3 newDir = sampleGGX(normal, hash13(vec3(pixel, r * bounce) * ray.dir + ray.loc), hash13(vec3(pixel * 37.f, (r * bounce) * 37.f) * ray.dir + ray.loc), roughnessFactor);
+				vec3 newDir;
+				if (isClearCoat)
+					newDir = sampleGGX(normal, rand(seed), rand(seed), material.clearCoatRoughness);
+				else
+					// good random
+					newDir = sampleGGX(normal, rand(seed), rand(seed), roughnessFactor);
+
+				// bad random
+				//vec3 newDir = sampleGGX(normal, hash13(vec3(pixel, (r * bounce))), hash13(vec3(pixel * 37.f, (r * bounce) * 37.f)), roughnessFactor);
+				
+				// completely random
+				/*
+				float randX = hash13(vec3(pixel, r * bounce) * ray.dir + ray.loc) * 2.f - 1.f; // (0, 1) -> (-1, 1)
+				float randY = hash13(vec3(pixel * 37.f, (r * bounce) * 37.f) * ray.dir + ray.loc) * 2.f - 1.f;
+				float randZ = hash13(vec3(pixel * 18.7, bounce * 0.96) * ray.loc) * 2.f - 1.f;
+				vec3 newDir = normalize(vec3(randX, randY, randZ));
+				if (dot(normal, newDir) < 0)
+					newDir = -newDir;
+				*/
+
+				//ray.dir = newDir;
 				ray.dir = reflect(ray.dir, newDir);
 				ray.loc = hit.hitLoc + (normal * 1e-5);
 			}
@@ -517,21 +611,28 @@ void main() {
 				// Final Light Accumulation
 				vec3 radiance = light.color * attenuation;
 
-				color.rgb += (diffuse + specular) * radiance * NdotL * ray.strength;
+					//color.rgb += (diffuse + specular) * radiance * NdotL;
+					color.rgb += (diffuse + specular) * radiance * NdotL * ray.strength;
 			}
 
+
+			// for emissive surfaces
+			color.rgb += material.emission * 2.f * diffuseColor * ray.strength; //  * 15.f
+
 			// only decrease strength after all lights
-			if (material.transmissionFactor == 0.f)
-				ray.strength *= clamp(baseColor, 0.f, 1.f);
+			if (material.transmissionFactor == 0.f) {
+				if (isClearCoat)
+					ray.strength *= 1;
+				else
+					ray.strength *= clamp(baseColor, 0.f, 1.f);
+			}
+
 			
 			// deactivate ray if its too weak
-			if (length(ray.strength) < rayStrengthCutoff)
-				ray.isActive = false;
+			if (length(ray.strength) < rayStrengthCutoff) {
+				break;
+			}
 		}
 	}
-	imageStore(imgOutput, pixel, color);
-	imageStore(albedoOutput, pixel, vec4(albedoData, 1));
-	imageStore(normalOutput, pixel, vec4(firstHitNormalData / 2.f + 0.5f, 1));
-	imageStore(depthOutput, pixel, vec4(vec3(firstHitDepthData / 255.f), 1));
-	
+	setImages(pixel, color, albedoData, firstHitNormalData, firstHitDepthData);
 }

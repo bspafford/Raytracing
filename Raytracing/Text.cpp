@@ -24,7 +24,7 @@ Text::Text() {
     // Generate font atlas
     std::vector<unsigned char> atlas(atlasWidth * atlasHeight);
 
-    stbtt_BakeFontBitmap(fontBuffer.data(), 0, 32.0f, atlas.data(), atlasWidth, atlasHeight, 32, 96, cdata);
+    stbtt_BakeFontBitmap(fontBuffer.data(), 0, 86.0f, atlas.data(), atlasWidth, atlasHeight, 32, 96, cdata);
 
     // Upload atlas to OpenGL
     glGenTextures(1, &fontTex);
@@ -52,7 +52,7 @@ Text::Text() {
 
 void Text::draw(Shader* shader, std::string text) {
     float x = 10;
-    float y = Main::getScreenSize().y - 25;
+    float y = Main::getScreenSize().y - 25 - 26;
 
     std::vector<float> verts;
     verts.reserve(text.size() * 6 * 4);

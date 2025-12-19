@@ -10,6 +10,7 @@
 
 class Mesh {
 public:
+	std::vector<glm::vec3> baseColorFactors;
 	std::vector<Texture> textures;
 	std::vector <Vertex> vertices;
 	std::vector <GLuint> indices;
@@ -17,7 +18,7 @@ public:
 	VAO VAO;
 
 	// Initializes the mesh
-	Mesh(std::vector <Vertex>& vertices, std::vector <GLuint>& indices, std::vector<Texture> textures);
+	Mesh(std::vector <Vertex>& vertices, std::vector <GLuint>& indices, std::vector<Texture> textures, std::vector<glm::vec3> baseColorFactors);
 
 	// Draws the mesh
 	void Draw

@@ -1,5 +1,6 @@
 #include"Camera.h"
 #include "Renderer.h"
+#include "main.h"
 
 #include "debugger.h"
 
@@ -7,6 +8,9 @@ Camera::Camera(int width, int height, glm::vec3 position) {
 	this->width = width;
 	this->height = height;
 	Position = position;
+
+	prevPos = Position;
+	prevOrientation = Orientation;
 }
 
 void Camera::updateMatrix(glm::vec2 screenSize) {
@@ -74,4 +78,9 @@ void Camera::Inputs(GLFWwindow* window, float deltaTime) {
 		glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
 		firstClick = true;
 	}
+
+	if (prevPos != Position || prevOrientation != Orientation)
+		Main::ClearOutput();
+	prevPos = Position;
+	prevOrientation = Orientation;
 }

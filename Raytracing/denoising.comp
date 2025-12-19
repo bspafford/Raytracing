@@ -7,18 +7,10 @@ layout(rgba32f, binding = 2) uniform image2D normalInput;
 layout(rgba32f, binding = 3) uniform image2D depthInput;
 layout(rgba32f, binding = 4) uniform image2D blurredOutput;
 
-void main() {
-    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-    ivec2 size = imageSize(imgInput);
-    if (pixel.x >= size.x || pixel.y >= size.y) return;
-
-    vec3 currColor  = imageLoad(imgInput, pixel).rgb;
+vec3 SharpEdgesBlur(ivec2 pixel, ivec2 size, int blurRadius) {
     vec3 currAlbedo = imageLoad(albedoInput, pixel).rgb;
-
     vec3 currNormal = normalize(imageLoad(normalInput, pixel).xyz * 2.0 - 1.0);
     float currDepth = imageLoad(depthInput, pixel).r;
-
-    const int blurRadius = 2;
 
     // Tunable parameters
     float spatialSigma = blurRadius * 0.8;
@@ -61,7 +53,36 @@ void main() {
         }
     }
 
-    vec3 color  = imageLoad(imgInput, pixel).rgb;
     vec3 finalColor = sum / max(totalWeight, 1e-6);
-    imageStore(blurredOutput, pixel, vec4(finalColor, 1.0));
+    return finalColor;
+}
+
+vec3 BoxBlur(ivec2 pixel, ivec2 size, int blurRadius) {
+    float totalWeight = 0.0;
+    vec3 sum = vec3(0);
+    for (int y = -blurRadius; y <= blurRadius; ++y) {
+        for (int x = -blurRadius; x <= blurRadius; ++x) {
+            ivec2 coord = clamp(pixel + ivec2(x, y), ivec2(0), size - 1);
+            vec3 color  = imageLoad(imgInput,  coord).rgb;
+            sum += color;
+            totalWeight++;
+        }
+    }
+
+    vec3 finalColor = sum / max(totalWeight, 1e-6);
+    return finalColor;
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(imgInput);
+    if (pixel.x >= size.x || pixel.y >= size.y) return;
+
+    vec3 color;
+    if (false)
+        color = SharpEdgesBlur(pixel, size, 5);
+    else
+        color = BoxBlur(pixel, size, 5);
+
+    imageStore(blurredOutput, pixel, vec4(color, 1.0));
 }

@@ -3,10 +3,11 @@
 
 #include "debugger.h"
 
-Mesh::Mesh(std::vector <Vertex>& vertices, std::vector <GLuint>& indices, std::vector<Texture> textures) {
+Mesh::Mesh(std::vector <Vertex>& vertices, std::vector <GLuint>& indices, std::vector<Texture> textures, std::vector<glm::vec3> baseColorFactors) {
 	this->vertices = vertices;
 	this->indices = indices;
 	this->textures = textures;
+	this->baseColorFactors = baseColorFactors;
 
 	VAO.Bind();
 	// Generates Vertex Buffer Object and links it to vertices
@@ -42,6 +43,7 @@ void Mesh::Draw
 	unsigned int numDiffuse = 0;
 	unsigned int numSpecular = 0;
 
+	shader->setInt("isTextureBound", false);
 	for (unsigned int i = 0; i < textures.size(); i++) {
 		std::string num;
 		std::string type = textures[i].type;
@@ -53,10 +55,16 @@ void Mesh::Draw
 		textures[i].texUnit(shader, (type + num).c_str(), i);
 		textures[i].Bind();
 
-		if (type == "diffuse")
-			shader->setInt("baseTexture", textures[0].unit); // assuming the first texture is the base texture
+		if (type == "diffuse") {
+			shader->setInt("baseTexture", textures[i].unit);
+			shader->setInt("isTextureBound", true);
+			break;
+		}
 	}
 	// Take care of the camera Matrix
+	if (baseColorFactors.size() > 0)
+		shader->setVec3("baseColorFactor", baseColorFactors[0]);
+
 	shader->setVec3("camPos", camera->Position);
 	camera->Matrix(shader, "camMatrix");
 
